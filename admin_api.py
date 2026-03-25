@@ -1,0 +1,97 @@
+from fastapi import FastAPI, HTTPException
+from fastapi.middleware.cors import CORSMiddleware
+from pydantic import BaseModel
+import mysql.connector
+from mysql.connector import Error
+from typing import List, Optional
+
+app = FastAPI()
+
+# 允许跨域请求
+app.add_middleware(
+    CORSMiddleware,
+    allow_origins=["*"],
+    allow_credentials=True,
+    allow_methods=["*"],
+    allow_headers=["*"],
+)
+
+# 数据库配置（与原有配置相同）
+db_config = {
+    'host': 'localhost',
+    'user': 'root',
+    'password': 'cxx10101',
+    'database': 'medchat'
+}
+
+# 创建数据库连接
+def create_connection():
+    try:
+        connection = mysql.connector.connect(**db_config)
+        return connection
+    except Error as e:
+        print(f"数据库连接错误: {e}")
+        return None
+
+# 用户信息模型
+class UserInfo(BaseModel):
+    id: int
+    username: str
+    name: Optional[str] = None
+    age: Optional[int] = None
+    gender: Optional[str] = None
+    health_status: str = "未知"  # 默认值
+
+# 分页响应模型
+class UserListResponse(BaseModel):
+    users: List[UserInfo]
+    total_count: int
+    has_more: bool
+
+# 获取用户列表（支持分页）
+@app.get("/admin/users", response_model=UserListResponse)
+async def get_users(limit: int = 10, offset: int = 0):
+    connection = create_connection()
+    if not connection:
+        raise HTTPException(status_code=500, detail="数据库连接失败")
+    
+    try:
+        cursor = connection.cursor(dictionary=True)
+        
+        # 获取总用户数
+        cursor.execute("SELECT COUNT(*) as total FROM users")
+        total_count = cursor.fetchone()['total']
+        
+        # 获取分页用户数据
+        cursor.execute("""
+            SELECT id, username, name, age, gender 
+            FROM users 
+            ORDER BY id 
+            LIMIT %s OFFSET %s
+        """, (limit, offset))
+        
+        users = cursor.fetchall()
+        
+        # 添加健康状态字段（默认为"未知"）
+        for user in users:
+            user['health_status'] = "未知"
+        
+        # 检查是否还有更多数据
+        has_more = (offset + limit) < total_count
+        
+        return {
+            "users": users,
+            "total_count": total_count,
+            "has_more": has_more
+        }
+        
+    except Error as e:
+        raise HTTPException(status_code=500, detail=f"数据库错误: {e}")
+    finally:
+        if connection.is_connected():
+            cursor.close()
+            connection.close()
+
+if __name__ == "__main__":
+    import uvicorn
+    uvicorn.run(app, host="0.0.0.0", port=8002)
